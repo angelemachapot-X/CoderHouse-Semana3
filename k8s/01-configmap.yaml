@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sensor-pipeline-config
+  namespace: urban-analytics
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_TOPIC: "urban_sensors"
+  SPARK_CHECKPOINT_LOCATION: "/tmp/spark-checkpoints"

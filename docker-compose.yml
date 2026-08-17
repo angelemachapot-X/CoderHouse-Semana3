@@ -1,0 +1,155 @@
+# =====================================================================
+# ¿QUÉ ES Y PARA QUÉ SIRVE DOCKER COMPOSE? (Caso Smart City)
+# =====================================================================
+# En un proyecto de Smart City (monitoreo de semáforos, sensores de clima, 
+# tráfico, etc.), necesitás múltiples herramientas funcionando a la vez. 
+# 
+# Docker Compose es un orquestador: un archivo de configuración que permite 
+# definir, conectar y ejecutar múltiples contenedores de Docker mediante 
+# un solo comando ('docker compose up -d'). En lugar de escribir comandos 
+# larguísimos en la consola para cada herramienta, este archivo consolida 
+# la arquitectura completa del proyecto.
+#
+# COMPONENTES DE ESTE ENTORNO:
+# 1. ZOOKEEPER: El gestor de estado y coordinador del clúster.
+# 2. APACHE KAFKA: El intermediario (Broker) que recibe los datos de los 
+#    sensores y los distribuye a los sistemas interesados.
+# 3. AKHQ: Una interfaz gráfica web para auditar tópicos, mensajes y 
+#    estado de Kafka sin usar la línea de comandos.
+# =====================================================================
+
+version: '3.8'
+
+# Red virtual privada aislada. Permite que los contenedores se descubran y
+# comuniquen usando sus nombres de servicio (ej. 'zookeeper', 'kafka')
+# como si fueran nombres de dominio locales, sin exponer tráfico innecesario al exterior.
+networks:
+  smart-city-net:
+    driver: bridge
+
+services:
+
+  # -------------------------------------------------------------------
+  # 1. ZOOKEEPER: Coordinador del clúster de Kafka
+  # -------------------------------------------------------------------
+  zookeeper:
+    # Descarga la imagen optimizada por Confluent (creadores empresariales de Kafka)
+    # que empaqueta Zookeeper junto con scripts y dependencias listas para producción/dev.
+    image: confluentinc/cp-zookeeper:7.5.0
+    
+    # Asigna un nombre fijo al contenedor en el motor de Docker. Facilita comandos 
+    # como 'docker logs zookeeper' o 'docker exec -it zookeeper bash'.
+    container_name: zookeeper
+    
+    environment:
+      # Puerto TCP interno donde Zookeeper escucha solicitudes de clientes (en este caso, Kafka).
+      # Kafka usará este puerto para registrar su presencia y sincronizar metadatos.
+      ZOOKEEPER_CLIENT_PORT: 2181
+      
+      # Es la unidad básica de tiempo (Heartbeat) medida en milisegundos que usa Zookeeper 
+      # para controlar sesiones, timeouts y verificar si los nodos del clúster siguen vivos.
+      ZOOKEEPER_TICK_TIME: 2000
+    
+    ports:
+      # Mapeo 'Host:Contenedor'. Expone el puerto 2181 del contenedor hacia el puerto 2181
+      # de tu máquina local. Permite que herramientas de administración externas o scripts 
+      # fuera de Docker consulten el estado de Zookeeper directamente.
+      - "2181:2181"
+    
+    networks:
+      - smart-city-net
+
+  # -------------------------------------------------------------------
+  # 2. APACHE KAFKA: Broker/Receptor de datos de sensores
+  # -------------------------------------------------------------------
+  kafka:
+    # Imagen oficial de Confluent que integra el motor de Kafka con utilidades
+    # de configuración mediante variables de entorno para Docker.
+    image: confluentinc/cp-kafka:7.5.0
+    
+    # Nombre explícito del contenedor dentro del daemon de Docker.
+    container_name: kafka
+    
+    # Establece una dependencia de arranque. Le ordena a Docker Compose iniciar 
+    # primero Zookeeper y esperar a que su contenedor esté corriendo antes de levantar Kafka.
+    depends_on:
+      - zookeeper
+    
+    ports:
+      # Mapeo de dos puertos distintos para separar el tráfico según el origen:
+      # - 9092: Excluido hacia tu PC (Host) para scripts externos (ej: un script en Python enviando datos de tráfico).
+      # - 29092: Mapeado internamente para la red de Docker (ej: consumo de datos por parte de AKHQ).
+      - "9092:9092"
+      - "29092:29092"
+    
+    networks:
+      - smart-city-net
+    
+    environment:
+      # Identificador numérico único obligatorio para cada broker en un clúster de Kafka.
+      # Como este entorno es de un solo nodo de pruebas, se asigna el ID 1.
+      KAFKA_BROKER_ID: 1
+      
+      # Indica a Kafka la dirección DNS interna y puerto donde ubicar a Zookeeper.
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      
+      # EXPLICACIÓN DE LISTENER_SECURITY_PROTOCOL_MAP Y PROTOCOLOS (PLAINTEXT vs PLAINTEXT_HOST):
+      # Define las etiquetas de red y el protocolo de seguridad asociado a cada puerto:
+      # - PLAINTEXT: Significa que la transferencia de datos se realiza en texto plano (sin cifrado SSL/TLS).
+      # - PLAINTEXT:PLAINTEXT mapea la etiqueta interna al protocolo sin cifrar.
+      # - PLAINTEXT_HOST:PLAINTEXT mapea la etiqueta externa al protocolo sin cifrar.
+      # Se configuran dos 'listeners' para evitar conflictos de ruteo IP entre el tráfico que 
+      # circula DENTRO de Docker y el tráfico que viene DESDE FUERA (tu PC).
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      
+      # Le dice a Kafka qué direcciones debe "anunciar" a los clientes que se conectan:
+      # - Clientes dentro de Docker (AKHQ) reciben: 'kafka:29092'
+      # - Clientes fuera de Docker (tu PC / Scripts) reciben: 'localhost:9092'
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      
+      # CONFIGURACIONES PARA ENTORNO DE PRUEBAS / UN SOLO NODO:
+      # Por defecto, Kafka está diseñado para alta disponibilidad repartiendo datos entre varios servidores.
+      # Al estar en un entorno local de 1 solo servidor, forzamos estos factores a 1 para evitar 
+      # errores por falta de réplicas disponibles:
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      
+      # Setea en 0 ms la espera para el rebalanceo inicial de grupos de consumidores, 
+      # acelerando el tiempo de respuesta al arrancar el entorno de desarrollo.
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+  # -------------------------------------------------------------------
+  # 3. AKHQ: Panel de control visual (GUI)
+  # -------------------------------------------------------------------
+  akhq:
+    # Descarga la imagen de AKHQ (Apache Kafka GUI), una herramienta liviana 
+    # basada en Java/Micronaut para gestionar temas, consumidores y datos de Kafka.
+    image: tchiotludo/akhq:latest
+    
+    # Nombre del contenedor en Docker para identificar la interfaz gráfica.
+    container_name: akhq
+    
+    # Asegura que la interfaz web no se inicie hasta que Kafka esté corriendo.
+    depends_on:
+      - kafka
+    
+    ports:
+      # Publica el puerto 8080 del contenedor en el puerto 8080 de tu máquina local.
+      # Permite acceder a la interfaz ingresando a http://localhost:8080 en el navegador.
+      - "8080:8080"
+    
+    networks:
+      - smart-city-net
+    
+    environment:
+      # Inyección de configuración en bloque YAML para AKHQ:
+      # Define las conexiones a los clústeres de Kafka que administrará la interfaz.
+      AKHQ_CONFIGURATION: |
+        akhq:
+          connections:
+            docker-kafka: # Nombre de la conexión dentro del menú de la interfaz web.
+              properties:
+                # Servidor de arranque (Bootstrap Server). Usa el nombre del servicio 'kafka' 
+                # y el puerto interno '29092' para conectarse a través de la red 'smart-city-net'.
+                bootstrap.servers: "kafka:29092"

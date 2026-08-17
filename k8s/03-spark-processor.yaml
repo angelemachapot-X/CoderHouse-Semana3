@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-processor-deployment
+  namespace: urban-analytics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-processor
+  template:
+    metadata:
+      labels:
+        app: spark-processor
+    spec:
+      containers:
+      - name: spark-processor
+        image: echapot/spark-sensor-processor:1.0.0
+        imagePullPolicy: Always
+        envFrom:
+        - configMapRef:
+            name: sensor-pipeline-config

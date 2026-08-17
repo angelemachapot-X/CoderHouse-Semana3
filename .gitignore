@@ -1,0 +1,26 @@
+Fragmento de código
+# Entornos virtuales de Python
+venv/
+.venv/
+env/
+
+# Caché y archivos compilados de Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Checkpoints temporales de Spark
+/tmp/spark-checkpoints/
+spark-warehouse/
+
+# Variables de entorno y contraseñas
+.env
+
+# Archivos de configuración de IDEs
+.vscode/
+.idea/
+
+# Archivos temporales del sistema operativo
+.DS_Store
+Thumbs.db
